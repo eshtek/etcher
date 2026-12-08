@@ -186,6 +186,35 @@ const translation = {
 			betaChannel: 'Beta channel',
 			retry: 'Retry',
 			savedTo: 'Saved to',
+			installerIntro:
+				'This installer sets up your server from a browser on another device. Start the server from it, then finish the install in the HexOS Command Deck on your phone or computer. The server does not need a monitor or a keyboard.',
+			useStandard: 'Use the standard installer',
+			standardIntro:
+				'The standard installer needs a monitor and a keyboard connected to the server for the whole install.',
+			useRecommended: 'Use the recommended installer',
+			installerUnverified:
+				'This installer could not be verified, so it was not used. You can use the standard installer instead.',
+			installerCodeLabel: 'Installer code',
+			installerCodeWriting:
+				'HexOS Imager is writing this code onto the installer. It stays on screen when the flash is done.',
+			installerCopy: 'Copy',
+			installerCopied: 'Copied',
+			installerOpen: 'Open HexOS',
+			installerScan: 'Scan to open HexOS',
+			installerNext:
+				'Start your server from this installer, then open HexOS on any device.',
+			installerProof:
+				'The code proves the server is yours when HexOS cannot find it on your network.',
+			installerPrivate:
+				'Keep the code private. If you give this installer away, make a new one.',
+			installerOneTarget:
+				'Each installer gets its own code, so this installer can be written to one drive at a time. Select a single target and try again.',
+			installerChanged:
+				'The installer file changed after you selected it, so nothing was written. Select the installer again and try again.',
+			helperUnsafe:
+				'HexOS Imager could not start its helper safely. Quit HexOS Imager and open it again.',
+			installerNotWritable:
+				'HexOS Imager could not write an installer code from this file, so nothing was written. Download the installer again and try again.',
 		},
 	},
 };

@@ -17,6 +17,7 @@
 // etcher-sdk loads mountutils lazily, when a write starts. Loading it here
 // makes a build for the wrong arch fail at launch instead.
 import 'mountutils';
+import type { WebSocket } from 'ws';
 import { WebSocketServer } from 'ws';
 import type { Dictionary } from 'lodash';
 import { values } from 'lodash';
@@ -30,7 +31,16 @@ import { write, cleanup } from './child-writer';
 import { startScanning, getCurrentDrives } from './scanner';
 import { getSourceMetadata } from './source-metadata';
 import { ensureImageAt } from '../shared/hexos-image-core';
+import {
+	ignoredDevelopmentKeyNotice,
+	signaturePolicyFor,
+} from '../shared/hexos-signature';
 import type { DrivelistDrive } from '../shared/drive-constraints';
+import {
+	SECRET_FILE_ENV,
+	readSecretFile,
+	requireClientProof,
+} from '../shared/sidecar-auth';
 import type { SourceMetadata } from '../shared/typings/source-selector';
 
 // Utility to parse --key=value arguments into process.env if not already set
@@ -55,6 +65,11 @@ console.log(
 );
 console.log(JSON.stringify(process.env, null, 2));
 
+const developmentKeyNotice = ignoredDevelopmentKeyNotice();
+if (developmentKeyNotice !== undefined) {
+	console.log(developmentKeyNotice);
+}
+
 const ETCHER_SERVER_ADDRESS = process.env.ETCHER_SERVER_ADDRESS as string;
 const ETCHER_SERVER_PORT = process.env.ETCHER_SERVER_PORT as string;
 // const ETCHER_SERVER_ID = process.env.ETCHER_SERVER_ID as string;
@@ -64,11 +79,19 @@ const ETCHER_TERMINATE_TIMEOUT: number = parseInt(
 	10,
 );
 
+// The secret the app wrote for this process. Without it there is no way to
+// tell the app from any other local program, so nothing is listened on.
+let helperSecret: Buffer;
+try {
+	helperSecret = readSecretFile(process.env[SECRET_FILE_ENV]);
+} catch (error: any) {
+	console.error(`Not starting: ${error?.message ?? error}`);
+	process.exit(GENERAL_ERROR);
+}
+
 const host = ETCHER_SERVER_ADDRESS ?? '127.0.0.1';
 const port = parseInt(ETCHER_SERVER_PORT || '3434', 10);
 // const path = ETCHER_SERVER_ID || "etcher";
-
-// TODO: use the path as cheap authentication
 
 const wss = new WebSocketServer({ host, port });
 
@@ -122,7 +145,18 @@ interface EmitLog {
 
 function setup(): Promise<EmitLog> {
 	return new Promise((resolve, reject) => {
-		wss.on('connection', (ws) => {
+		// A client is served only once it has proven the secret; until then
+		// its messages reach nothing but the proof itself
+		wss.on('connection', (socket) => {
+			requireClientProof(
+				socket,
+				helperSecret,
+				() => serve(socket),
+				(reason) => console.log(`connection refused: ${reason}`),
+			);
+		});
+
+		const serve = (ws: WebSocket) => {
 			console.log('connection established... setting up');
 
 			/**
@@ -231,8 +265,10 @@ function setup(): Promise<EmitLog> {
 			let downloadAbort: AbortController | undefined;
 
 			const onDownloadImage = async (params: any) => {
-				const { entry, destPath } = JSON.parse(params);
-				log(`downloading ${entry?.name} to ${destPath}`);
+				const { entry, destPath, kind } = JSON.parse(params);
+				// Anything but an installer image is held to the standard keys
+				const imageKind = kind === 'installer' ? 'installer' : 'standard';
+				log(`downloading ${imageKind} image ${entry?.name} to ${destPath}`);
 				downloadAbort = new AbortController();
 				try {
 					const result = await ensureImageAt(
@@ -240,6 +276,7 @@ function setup(): Promise<EmitLog> {
 						destPath,
 						(progress) => emit('downloadProgress', JSON.stringify(progress)),
 						downloadAbort.signal,
+						await signaturePolicyFor(imageKind),
 					);
 					log(`download complete (existing copy: ${result.alreadyExisted})`);
 					emit('downloadDone', JSON.stringify(result));
@@ -349,7 +386,7 @@ function setup(): Promise<EmitLog> {
 			ws.on('error', (error) => {
 				reject(error);
 			});
-		});
+		};
 	});
 }
 

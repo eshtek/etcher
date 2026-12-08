@@ -139,6 +139,8 @@ interface SourceSelectorState {
 	warning: { message: string; title: string | null } | null;
 	showImageDetails: boolean;
 	showHexOSDownload: boolean;
+	// The download dialog was opened by the hexos-imager://standard link
+	downloadStandard: boolean;
 	defaultFlowActive: boolean;
 	imageSelectorOpen: boolean;
 	imageLoading: boolean;
@@ -157,6 +159,7 @@ export class SourceSelector extends React.Component<
 			warning: null,
 			showImageDetails: false,
 			showHexOSDownload: false,
+			downloadStandard: false,
 			defaultFlowActive: true,
 			imageSelectorOpen: false,
 			imageLoading: false,
@@ -164,6 +167,7 @@ export class SourceSelector extends React.Component<
 
 		// Bind `this` since it's used in an event's callback
 		this.onSelectImage = this.onSelectImage.bind(this);
+		this.onSelectStandardImage = this.onSelectStandardImage.bind(this);
 	}
 
 	public componentDidMount() {
@@ -171,12 +175,24 @@ export class SourceSelector extends React.Component<
 			this.setState(getState());
 		});
 		ipcRenderer.on('select-image', this.onSelectImage);
+		ipcRenderer.on('select-standard-image', this.onSelectStandardImage);
 		ipcRenderer.send('source-selector-ready');
 	}
 
 	public componentWillUnmount() {
 		this.unsubscribe?.();
 		ipcRenderer.removeListener('select-image', this.onSelectImage);
+		ipcRenderer.removeListener(
+			'select-standard-image',
+			this.onSelectStandardImage,
+		);
+	}
+
+	private onSelectStandardImage() {
+		if (this.props.flashing || this.state.showHexOSDownload) {
+			return;
+		}
+		this.setState({ showHexOSDownload: true, downloadStandard: true });
 	}
 
 	private async onSelectImage(_event: IpcRendererEvent, imagePath: string) {
@@ -339,6 +355,7 @@ export class SourceSelector extends React.Component<
 	private openHexOSDownload() {
 		this.setState({
 			showHexOSDownload: true,
+			downloadStandard: false,
 		});
 	}
 
@@ -502,6 +519,7 @@ export class SourceSelector extends React.Component<
 
 				{this.state.showHexOSDownload && (
 					<HexOSDownload
+						standard={this.state.downloadStandard}
 						cancel={() => {
 							this.setState({ showHexOSDownload: false });
 						}}

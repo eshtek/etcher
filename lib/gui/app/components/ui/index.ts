@@ -28,7 +28,7 @@ export type { ModalProps } from './modal';
 export { Modal } from './modal';
 export type { ProgressBarProps, SpinnerProps } from './progress';
 export { ProgressBar, Spinner } from './progress';
-export { font, palette } from './system';
+export { font, monospace, palette } from './system';
 export type { TableColumn, TableProps } from './table';
 export { Table } from './table';
 export type { BadgeProps, LinkProps, TxtProps } from './txt';

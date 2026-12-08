@@ -17,17 +17,29 @@ import {
 	ensureImageAt,
 	fetchManifestFrom,
 } from '../../lib/shared/hexos-image-core';
+import { BUILD_MODE, buildModeFrom } from '../../lib/shared/hexos-build-mode';
+import { BUILD_SETTING } from '../../lib/shared/hexos-build-setting';
+import type { SignaturePolicy } from '../../lib/shared/hexos-signature';
 import {
 	DEFAULT_SIGNATURE_POLICY,
+	ignoredDevelopmentKeyNotice,
 	loadTrustedKeys,
 	selectCandidates,
+	signaturePolicyFor,
 	startSignatureCheck,
 } from '../../lib/shared/hexos-signature';
-import type { TrustedSigningKey } from '../../lib/shared/hexos-signing-keys';
+import type {
+	ImageKind,
+	TrustedSigningKey,
+} from '../../lib/shared/hexos-signing-keys';
 import {
 	OLDEST_ACCEPTED_SIGNATURE,
 	TRUSTED_SIGNING_KEYS,
 } from '../../lib/shared/hexos-signing-keys';
+import {
+	buildSettingFor,
+	writeBuildSetting,
+} from '../../sidecar-build-setting';
 
 const IX_FINGERPRINT = 'C8D62DEF767C1DB0DFF4E6EC358EAA9112CF7946';
 const ISO_NAME = 'HexOS-test.iso';
@@ -43,7 +55,10 @@ interface TestKey {
 	trusted: TrustedSigningKey;
 }
 
-async function makeKey(options: object = {}): Promise<TestKey> {
+async function makeKey(
+	options: object = {},
+	scope: ImageKind = 'standard',
+): Promise<TestKey> {
 	const generated = (await openpgp.generateKey({
 		userIDs: [{ name: 'Test Signer', email: 'signer@example.invalid' }],
 		format: 'object',
@@ -58,6 +73,7 @@ async function makeKey(options: object = {}): Promise<TestKey> {
 			owner: 'Test Signer',
 			fingerprint: generated.publicKey.getFingerprint().toUpperCase(),
 			armoredKey: generated.publicKey.armor(),
+			scope,
 		},
 	};
 }
@@ -197,12 +213,14 @@ describe('Shared: HexOS image core', function () {
 		routes.clear();
 		hits.length = 0;
 		delete process.env.HEXOS_ALLOW_INSECURE_HTTP;
+		delete process.env.HEXOS_DEV_INSTALLER_KEY_FILE;
 		dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hexos-image-'));
 		dest = path.join(dir, ISO_NAME);
 	});
 
 	afterEach(async function () {
 		delete process.env.HEXOS_ALLOW_INSECURE_HTTP;
+		delete process.env.HEXOS_DEV_INSTALLER_KEY_FILE;
 		await fs.rm(dir, { recursive: true, force: true });
 	});
 
@@ -732,6 +750,588 @@ describe('Shared: HexOS image core', function () {
 				armoredKey: revoked.publicKey.armor(),
 			});
 			expect(reason).to.match(/revoked/i);
+		});
+	});
+
+	describe('image kinds', function () {
+		let installerSigner: TestKey;
+
+		const ensureAs = (
+			kind: ImageKind | undefined,
+			trustedKeys: TrustedSigningKey[],
+		) =>
+			ensureImageAt(entryFor(iso), dest, () => undefined, undefined, {
+				kind,
+				trustedKeys,
+				notBefore: new Date(0),
+			});
+
+		const publish = async (key: TestKey) => {
+			routes.set(`/${ISO_NAME}`, { body: iso });
+			routes.set(`/${ISO_NAME}.gpg`, { body: await sign(iso, key, 'binary') });
+		};
+
+		const expectUntrusted = async (promise: Promise<unknown>) => {
+			const error = await failureOf(promise);
+			expect(error).to.be.instanceOf(SignatureVerificationError);
+			expect(error.message).to.match(/not signed by a trusted key/);
+			expect(hits).to.not.include(`/${ISO_NAME}`);
+			await expectNothingKept();
+		};
+
+		before(async function () {
+			installerSigner = await makeKey({}, 'installer');
+		});
+
+		it('pins the iX key to standard images and ships no installer key', async function () {
+			expect(
+				TRUSTED_SIGNING_KEYS.map((key) => [key.fingerprint, key.scope]),
+			).to.deep.equal([[IX_FINGERPRINT, 'standard']]);
+			expect(DEFAULT_SIGNATURE_POLICY.kind).to.equal('standard');
+			const standard = await signaturePolicyFor('standard');
+			expect(standard.kind).to.equal('standard');
+			expect(standard.trustedKeys.map((key) => key.fingerprint)).to.deep.equal([
+				IX_FINGERPRINT,
+			]);
+			const installer = await signaturePolicyFor('installer');
+			expect(installer.kind).to.equal('installer');
+			expect(installer.trustedKeys).to.deep.equal([]);
+		});
+
+		it('refuses every installer image while no installer key is trusted', async function () {
+			for (const key of [signer, installerSigner, stranger]) {
+				await publish(key);
+				hits.length = 0;
+				await expectUntrusted(
+					ensureImageAt(
+						entryFor(iso),
+						dest,
+						() => undefined,
+						undefined,
+						await signaturePolicyFor('installer'),
+					),
+				);
+			}
+		});
+
+		it('accepts an installer key for an installer image only', async function () {
+			await publish(installerSigner);
+			await expectUntrusted(ensureAs('standard', [installerSigner.trusted]));
+			await expectUntrusted(ensureAs(undefined, [installerSigner.trusted]));
+			await expectUntrusted(
+				ensureAs('standard', [signer.trusted, installerSigner.trusted]),
+			);
+			await ensureAs('installer', [installerSigner.trusted]);
+			expect(await exists(dest)).to.equal(true);
+		});
+
+		it('accepts a standard key for a standard image only', async function () {
+			await publish(signer);
+			await expectUntrusted(ensureAs('installer', [signer.trusted]));
+			await expectUntrusted(
+				ensureAs('installer', [signer.trusted, installerSigner.trusted]),
+			);
+			await expectUntrusted(
+				ensureAs('installer', [...TRUSTED_SIGNING_KEYS, { ...signer.trusted }]),
+			);
+			await ensureAs('standard', [signer.trusted, installerSigner.trusted]);
+			expect(await exists(dest)).to.equal(true);
+		});
+
+		it('does not reuse a saved file across kinds', async function () {
+			await fs.writeFile(dest, iso);
+			await fs.writeFile(`${dest}.gpg`, await sign(iso, signer, 'binary'));
+			routes.set(`/${ISO_NAME}.gpg`, {
+				body: await sign(iso, signer, 'binary'),
+			});
+			const error = await failureOf(
+				ensureAs('installer', [signer.trusted, installerSigner.trusted]),
+			);
+			expect(error).to.be.instanceOf(SignatureVerificationError);
+			expect(hits).to.not.include(`/${ISO_NAME}`);
+		});
+
+		describe('development installer key', function () {
+			let keyFile: string;
+
+			const ensureWith = async (policy: SignaturePolicy) =>
+				ensureImageAt(entryFor(iso), dest, () => undefined, undefined, policy);
+
+			beforeEach(async function () {
+				keyFile = path.join(dir, 'dev-installer-key.asc');
+				await fs.writeFile(keyFile, stranger.trusted.armoredKey);
+			});
+
+			it('is a release build unless the build says development', function () {
+				expect(BUILD_SETTING).to.equal('release');
+				expect(BUILD_MODE).to.equal('release');
+				expect(buildModeFrom('development')).to.equal('development');
+				for (const setting of [
+					undefined,
+					null,
+					'',
+					'release',
+					'Development',
+					'development ',
+					'dev',
+					'debug',
+					true,
+					1,
+					{},
+				]) {
+					expect(buildModeFrom(setting), String(setting)).to.equal('release');
+				}
+			});
+
+			it('is written into the compiled sidecar by the build, for npm start only', async function () {
+				expect(buildSettingFor('start')).to.equal('development');
+				for (const event of ['make', 'package', 'publish', '', undefined]) {
+					expect(buildSettingFor(event), String(event)).to.equal('release');
+				}
+				const shared = path.join(dir, 'shared');
+				// without the compiled module there is nothing to set
+				expect(() => writeBuildSetting(dir, 'development')).to.throw(
+					/hexos-build-setting/,
+				);
+				await fs.mkdir(shared);
+				const compiled = path.join(shared, 'hexos-build-setting.js');
+				await fs.writeFile(compiled, 'exports.BUILD_SETTING = "release";');
+				for (const setting of ['development', 'release'] as const) {
+					writeBuildSetting(dir, setting);
+					delete require.cache[require.resolve(compiled)];
+					expect(require(compiled)).to.deep.equal({ BUILD_SETTING: setting });
+					expect(buildModeFrom(require(compiled).BUILD_SETTING)).to.equal(
+						setting,
+					);
+				}
+				expect(() => writeBuildSetting(dir, 'anything' as any)).to.throw();
+			});
+
+			it('is ignored in a release build, which still refuses its images', async function () {
+				await publish(stranger);
+				process.env.HEXOS_DEV_INSTALLER_KEY_FILE = keyFile;
+				for (const policy of [
+					await signaturePolicyFor('installer'),
+					await signaturePolicyFor('installer', 'release'),
+					await signaturePolicyFor('installer', buildModeFrom(undefined)),
+				]) {
+					expect(policy.trustedKeys).to.deep.equal([]);
+					hits.length = 0;
+					await expectUntrusted(ensureWith(policy));
+				}
+				// never read at all: a bad file is not even an error
+				for (const bad of [path.join(dir, 'missing'), dir]) {
+					process.env.HEXOS_DEV_INSTALLER_KEY_FILE = bad;
+					expect(
+						(await signaturePolicyFor('installer', 'release')).trustedKeys,
+					).to.deep.equal([]);
+				}
+			});
+
+			it('says once at start that a release build ignores it', function () {
+				expect(ignoredDevelopmentKeyNotice('release')).to.equal(undefined);
+				expect(ignoredDevelopmentKeyNotice('development')).to.equal(undefined);
+				process.env.HEXOS_DEV_INSTALLER_KEY_FILE = keyFile;
+				expect(ignoredDevelopmentKeyNotice('release')).to.equal(
+					'HEXOS_DEV_INSTALLER_KEY_FILE is set but ignored in release builds',
+				);
+				expect(ignoredDevelopmentKeyNotice()).to.match(
+					/ignored in release builds/,
+				);
+				expect(ignoredDevelopmentKeyNotice('development')).to.equal(undefined);
+			});
+
+			it('is trusted for installer images in a development run', async function () {
+				await publish(stranger);
+				await expectUntrusted(
+					ensureWith(await signaturePolicyFor('installer', 'development')),
+				);
+				process.env.HEXOS_DEV_INSTALLER_KEY_FILE = keyFile;
+				const policy = await signaturePolicyFor('installer', 'development');
+				expect(
+					policy.trustedKeys.map((key) => [key.fingerprint, key.scope]),
+				).to.deep.equal([[stranger.trusted.fingerprint, 'installer']]);
+				await ensureWith(policy);
+				expect(await exists(dest)).to.equal(true);
+			});
+
+			it('never widens what a standard image accepts', async function () {
+				process.env.HEXOS_DEV_INSTALLER_KEY_FILE = keyFile;
+				const policy = await signaturePolicyFor('standard', 'development');
+				expect(policy.trustedKeys.map((key) => key.fingerprint)).to.deep.equal([
+					IX_FINGERPRINT,
+				]);
+				await publish(stranger);
+				await expectUntrusted(ensureWith(policy));
+				// even handed to a standard check directly, its scope keeps it out
+				const installer = await signaturePolicyFor('installer', 'development');
+				expect(installer.trustedKeys).to.have.length(1);
+				await expectUntrusted(ensureAs('standard', installer.trustedKeys));
+			});
+
+			it('is refused when the file is not one public key', async function () {
+				for (const [content, words] of [
+					[stranger.privateKey.armor(), /private key/],
+					['not a key', /HEXOS_DEV_INSTALLER_KEY_FILE/],
+					[randomBytes(200 * 1024).toString('base64'), /too large/],
+				] as Array<[string, RegExp]>) {
+					await fs.writeFile(keyFile, content);
+					process.env.HEXOS_DEV_INSTALLER_KEY_FILE = keyFile;
+					const error = await failureOf(
+						signaturePolicyFor('installer', 'development'),
+					);
+					expect(error.message).to.match(words);
+					expect(error).to.not.be.instanceOf(SignatureVerificationError);
+				}
+				process.env.HEXOS_DEV_INSTALLER_KEY_FILE = path.join(dir, 'missing');
+				expect(
+					(await failureOf(signaturePolicyFor('installer', 'development')))
+						.message,
+				).to.match(/HEXOS_DEV_INSTALLER_KEY_FILE/);
+				// a standard image never reads the file at all
+				expect(
+					(await signaturePolicyFor('standard', 'development')).trustedKeys,
+				).to.have.length(1);
+			});
+		});
+	});
+
+	describe('installer key rotation', function () {
+		const DAY = 24 * 60 * 60 * 1000;
+
+		// An offline primary that only certifies, and the subkey the build signs with
+		let primary: TestKey;
+		let pinned: TrustedSigningKey;
+
+		const subkeyIds = (key: openpgp.PrivateKey) =>
+			key.subkeys.map((subkey) => subkey.getKeyID());
+
+		const signWith = async (
+			key: openpgp.PrivateKey,
+			subkey: number,
+			data: Buffer = iso,
+			date?: Date,
+		) =>
+			Buffer.from(
+				(await openpgp.sign({
+					message: await openpgp.createMessage({
+						binary: new Uint8Array(data),
+					}),
+					signingKeys: key,
+					signingKeyIDs: [subkeyIds(key)[subkey]],
+					detached: true,
+					format: 'binary',
+					date,
+				})) as any,
+			);
+
+		const published = (key: openpgp.PrivateKey | openpgp.PublicKey) =>
+			Buffer.from(key.toPublic().armor());
+
+		/** Verify as the download does, for an installer image unless told otherwise. */
+		const verdict = async (
+			signature: Buffer,
+			options: {
+				keys?: Buffer[];
+				trusted?: TrustedSigningKey[];
+				kind?: ImageKind;
+				data?: Buffer;
+			} = {},
+		) => {
+			const { candidates, reason } = await selectCandidates(
+				[signature],
+				{
+					kind: options.kind ?? 'installer',
+					trustedKeys: options.trusted ?? [pinned],
+					notBefore: new Date(0),
+				},
+				options.keys,
+			);
+			if (candidates.length === 0) {
+				return reason;
+			}
+			const started = await startSignatureCheck(candidates);
+			started.sink.end(options.data ?? iso);
+			const result = await started.result();
+			return result.failure ?? 'verified';
+		};
+
+		before(async function () {
+			primary = await makeKey(
+				{ subkeys: [{ sign: true }], date: new Date(Date.now() - 10 * DAY) },
+				'installer',
+			);
+			pinned = primary.trusted;
+		});
+
+		it('accepts a signature made by a signing subkey of a pinned primary', async function () {
+			const signature = await signWith(primary.privateKey, 0);
+			const [packet] = await openpgp
+				.readSignature({ binarySignature: new Uint8Array(signature) })
+				.then((read) => read.packets);
+			expect(packet.issuerKeyID.equals(primary.privateKey.getKeyID())).to.equal(
+				false,
+			);
+			expect(pinned.fingerprint).to.equal(
+				primary.privateKey.getFingerprint().toUpperCase(),
+			);
+			expect(await verdict(signature)).to.equal('verified');
+			expect(await verdict(signature, { data: otherIso })).to.match(
+				/digest did not match/i,
+			);
+		});
+
+		it('accepts a new subkey once the published key carries it', async function () {
+			// A subkey made after the Imager was built: the pinned copy lacks it
+			const rotated = await primary.privateKey.addSubkey({ sign: true });
+			expect(rotated.subkeys).to.have.length(2);
+			const signature = await signWith(rotated, 1);
+			expect(await verdict(signature)).to.equal('not signed by a trusted key');
+			expect(await verdict(signature, { keys: [published(rotated)] })).to.equal(
+				'verified',
+			);
+			// binary form of the key too, and beside files that are no use
+			expect(
+				await verdict(signature, {
+					keys: [
+						Buffer.from('<html>not found</html>'),
+						randomBytes(300),
+						Buffer.from(rotated.toPublic().write() as Uint8Array),
+					],
+				}),
+			).to.equal('verified');
+			// the old subkey still verifies with the new key published
+			expect(
+				await verdict(await signWith(rotated, 0), {
+					keys: [published(rotated)],
+				}),
+			).to.equal('verified');
+		});
+
+		it('takes a published key only for the primary it pins', async function () {
+			const other = await makeKey({ subkeys: [{ sign: true }] }, 'installer');
+			const signature = await signWith(other.privateKey, 0);
+			expect(
+				await verdict(signature, { keys: [published(other.privateKey)] }),
+			).to.equal('not signed by a trusted key');
+
+			// another primary's subkey grafted onto the pinned primary
+			const own = primary.privateKey.toPublic().toPacketList();
+			const foreign = other.privateKey.toPublic().toPacketList();
+			const grafted = new openpgp.PacketList<any>();
+			for (const packet of own) {
+				grafted.push(packet);
+			}
+			const from = foreign.findIndex(
+				(packet: any) =>
+					packet.constructor.tag === openpgp.enums.packet.publicSubkey,
+			);
+			for (const packet of foreign.slice(from)) {
+				grafted.push(packet);
+			}
+			const forged = await openpgp.readKey({
+				binaryKey: grafted.write() as Uint8Array,
+			});
+			expect(forged.getFingerprint().toUpperCase()).to.equal(
+				pinned.fingerprint,
+			);
+			expect(forged.subkeys).to.have.length(2);
+			expect(
+				await verdict(signature, { keys: [published(forged)] }),
+			).to.not.equal('verified');
+
+			// a private key is never taken as a published key
+			const rotated = await primary.privateKey.addSubkey({ sign: true });
+			expect(
+				await verdict(await signWith(rotated, 1), {
+					keys: [Buffer.from(rotated.armor())],
+				}),
+			).to.equal('not signed by a trusted key');
+		});
+
+		it('refuses a signature from an expired subkey', async function () {
+			const made = new Date(Date.now() - 2 * DAY);
+			const rotated = await primary.privateKey.addSubkey({
+				sign: true,
+				keyExpirationTime: 3600,
+				date: made,
+			});
+			// signed while the subkey was valid, checked after it expired
+			const signature = await signWith(
+				rotated,
+				1,
+				iso,
+				new Date(made.getTime() + 60000),
+			);
+			const reason = await verdict(signature, { keys: [published(rotated)] });
+			expect(reason).to.not.equal('verified');
+			expect(reason).to.match(/expired/i);
+		});
+
+		it('refuses a signature from a revoked subkey', async function () {
+			const rotated = await primary.privateKey.addSubkey({ sign: true });
+			const signature = await signWith(rotated, 1);
+			const revoked = await openpgp.readPrivateKey({
+				armoredKey: rotated.armor(),
+			});
+			revoked.subkeys[1] = await rotated.subkeys[1].revoke(
+				rotated.keyPacket as any,
+			);
+			expect(await verdict(signature, { keys: [published(rotated)] })).to.equal(
+				'verified',
+			);
+			// the published key says the subkey is revoked
+			expect(await verdict(signature, { keys: [published(revoked)] })).to.match(
+				/revoked/i,
+			);
+			// an Imager built with the revocation keeps it, whatever is published
+			const shipped = { ...pinned, armoredKey: revoked.toPublic().armor() };
+			for (const keys of [[published(rotated)], [], undefined]) {
+				expect(await verdict(signature, { trusted: [shipped], keys })).to.match(
+					/revoked/i,
+				);
+			}
+			// and a revoked primary takes every subkey with it
+			const dead = await openpgp.revokeKey({
+				key: rotated,
+				format: 'object',
+			});
+			expect(
+				await verdict(signature, { keys: [published(dead.publicKey)] }),
+			).to.match(/revoked/i);
+		});
+
+		it('trusts two pinned primaries during a changeover', async function () {
+			const next = await makeKey({ subkeys: [{ sign: true }] }, 'installer');
+			const stray = await makeKey({ subkeys: [{ sign: true }] }, 'installer');
+			const both = [pinned, next.trusted];
+			expect(
+				await verdict(await signWith(primary.privateKey, 0), { trusted: both }),
+			).to.equal('verified');
+			expect(
+				await verdict(await signWith(next.privateKey, 0), { trusted: both }),
+			).to.equal('verified');
+			expect(
+				await verdict(await signWith(stray.privateKey, 0), {
+					trusted: both,
+					keys: [published(stray.privateKey)],
+				}),
+			).to.equal('not signed by a trusted key');
+			// each takes its own published key
+			const rotated = await next.privateKey.addSubkey({ sign: true });
+			expect(
+				await verdict(await signWith(rotated, 1), {
+					trusted: both,
+					keys: [published(primary.privateKey), published(rotated)],
+				}),
+			).to.equal('verified');
+		});
+
+		it('never reads a published key for a standard image', async function () {
+			const standard = await makeKey({ subkeys: [{ sign: true }] });
+			const rotated = await standard.privateKey.addSubkey({ sign: true });
+			const signature = await signWith(rotated, 1);
+			expect(
+				await verdict(signature, {
+					kind: 'standard',
+					trusted: [standard.trusted],
+					keys: [published(rotated)],
+				}),
+			).to.equal('not signed by a trusted key');
+		});
+
+		describe('download', function () {
+			let rotated: openpgp.PrivateKey;
+
+			const ensureInstaller = () =>
+				ensureImageAt(entryFor(iso), dest, () => undefined, undefined, {
+					kind: 'installer',
+					trustedKeys: [pinned],
+					notBefore: new Date(0),
+				});
+
+			beforeEach(async function () {
+				rotated = await primary.privateKey.addSubkey({ sign: true });
+				routes.set(`/${ISO_NAME}`, { body: iso });
+				routes.set(`/${ISO_NAME}.gpg`, { body: await signWith(rotated, 1) });
+			});
+
+			it('fetches the key published beside the image and keeps it', async function () {
+				routes.set(`/${ISO_NAME}.key`, { body: published(rotated) });
+				const result = await ensureInstaller();
+				expect(result.alreadyExisted).to.equal(false);
+				expect(hits).to.include(`/${ISO_NAME}.key`);
+				expect(
+					(await fs.readFile(`${dest}.key`)).equals(published(rotated)),
+				).to.equal(true);
+				// and uses it again with no network at all
+				hits.length = 0;
+				routes.clear();
+				expect((await ensureInstaller()).alreadyExisted).to.equal(true);
+				expect(hits).to.deep.equal([]);
+			});
+
+			it('refuses the new subkey when no key is published', async function () {
+				const error = await failureOf(ensureInstaller());
+				expect(error).to.be.instanceOf(SignatureVerificationError);
+				expect(error.message).to.match(/not signed by a trusted key/);
+				expect(hits).to.include(`/${ISO_NAME}.key`);
+				expect(hits).to.not.include(`/${ISO_NAME}`);
+				await expectNothingKept();
+				expect(await exists(`${dest}.key`)).to.equal(false);
+			});
+
+			it('takes the key from the mirror that has it', async function () {
+				routes.set(`/mirror/${ISO_NAME}`, { body: iso });
+				routes.set(`/mirror/${ISO_NAME}.gpg`, {
+					body: await signWith(rotated, 1),
+				});
+				routes.set(`/mirror/${ISO_NAME}.key`, { body: published(rotated) });
+				await ensureImageAt(
+					entryFor(iso, { fallbackUrl: `${secureBase}/mirror/${ISO_NAME}` }),
+					dest,
+					() => undefined,
+					undefined,
+					{ kind: 'installer', trustedKeys: [pinned], notBefore: new Date(0) },
+				);
+				expect(await exists(dest)).to.equal(true);
+				expect(hits).to.not.include(`/${ISO_NAME}`);
+			});
+
+			it('ignores an oversized or unreachable key file', async function () {
+				routes.set(`/${ISO_NAME}.gpg`, {
+					body: await signWith(primary.privateKey, 0),
+				});
+				for (const route of [
+					{ body: randomBytes(300 * 1024) },
+					{ status: 503 },
+					{ body: 'junk' },
+				]) {
+					routes.set(`/${ISO_NAME}.key`, route);
+					await ensureInstaller();
+					expect(await exists(dest)).to.equal(true);
+					expect(await exists(`${dest}.key`)).to.equal(false);
+					await fs.rm(dest);
+					await fs.rm(`${dest}.gpg`);
+				}
+			});
+
+			it('treats a key file that could not be reached as retryable', async function () {
+				routes.set(`/${ISO_NAME}.key`, { status: 503 });
+				const error = await failureOf(ensureInstaller());
+				expect(error).to.not.be.instanceOf(SignatureVerificationError);
+				expect(error.message).to.match(/HTTP 503/);
+				expect(hits).to.not.include(`/${ISO_NAME}`);
+				await expectNothingKept();
+			});
+
+			it('asks for no key file for a standard image', async function () {
+				routes.set(`/${ISO_NAME}.gpg`, { body: goodSignature });
+				routes.set(`/${ISO_NAME}.key`, { body: published(rotated) });
+				await ensure(entryFor(iso));
+				expect(hits).to.not.include(`/${ISO_NAME}.key`);
+				expect(await exists(`${dest}.key`)).to.equal(false);
+			});
 		});
 	});
 });

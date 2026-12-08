@@ -510,7 +510,7 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Test image download verification
+      - name: Test image verification and the installer code
         run: npm run test:hexos-image
 
       - name: Build distributables (deb + rpm)
@@ -526,8 +526,15 @@ jobs:
         run: |
           BIN=out/sidecar/bin/${{ matrix.arch }}/etcher-util
           objdump -T "$BIN" | grep -oE 'GLIBC(XX)?_[0-9.]+' | sort -uV | tail -n 3
+          # The helper refuses to listen without the secret file the app
+          # writes for it. ETCHER_SERVER_SECRET_FILE is /helper-secret in
+          # base64url, the form the app passes the path in.
+          head -c 32 /dev/urandom > helper-secret
+          chmod 600 helper-secret
           for i in 1 2 3 4 5; do
-            docker run --rm -v "$PWD/$BIN:/etcher-util:ro" ubuntu:22.04 \
+            docker run --rm -v "$PWD/$BIN:/etcher-util:ro" \
+              -v "$PWD/helper-secret:/helper-secret:ro" \
+              -e ETCHER_SERVER_SECRET_FILE=L2hlbHBlci1zZWNyZXQ ubuntu:22.04 \
               timeout 60 /etcher-util > etcher-util.log 2>&1 || true
             if ! grep -q 'waiting for connection' etcher-util.log; then
               echo "etcher-util failed to start (attempt $i)"
@@ -536,7 +543,7 @@ jobs:
               exit 1
             fi
           done
-          rm etcher-util.log
+          rm etcher-util.log helper-secret
           node scripts/smoke-sidecar.js "$BIN"
 
       - name: List artifacts

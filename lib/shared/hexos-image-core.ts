@@ -18,6 +18,20 @@ import type { Writable } from 'stream';
 
 import type { SignatureCandidate, SignaturePolicy } from './hexos-signature';
 
+/**
+ * The installer image for a release: a remaster of the standard image that
+ * sets the server up from a browser. Signed with a HexOS key, not the key
+ * that signs the standard image, and published with its signature at
+ * `<url>.gpg` like any other image.
+ */
+export interface HexOSInstallerImage {
+	name: string;
+	url: string;
+	fallbackUrl?: string;
+	sha256: string;
+	size: number;
+}
+
 export interface HexOSImageEntry {
 	version: string;
 	name: string;
@@ -25,6 +39,8 @@ export interface HexOSImageEntry {
 	fallbackUrl?: string;
 	sha256: string;
 	size: number;
+	/** Present when the release has an installer image. */
+	installer?: HexOSInstallerImage;
 	/**
 	 * Extra place to look for the detached signature. `<url>.gpg` is always
 	 * tried first, and nothing in the manifest can switch verification off.
@@ -99,6 +115,8 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const MAX_REDIRECTS = 5;
 const REDIRECT_CODES = [301, 302, 303, 307, 308];
 const SIGNATURE_SUFFIX = '.gpg';
+// The signer's current public key, published beside an installer image
+const KEY_SUFFIX = '.key';
 const SIGNATURE_TIMEOUT_MS = 30000;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 // Statuses that can clear up on their own, unlike a file that is not there
@@ -125,13 +143,80 @@ function isValidEntry(entry: any): entry is HexOSImageEntry {
 	return (
 		entry != null &&
 		typeof entry.version === 'string' &&
-		typeof entry.name === 'string' &&
+		// Joined onto the Downloads folder, so a name with a separator in it
+		// would write the image somewhere else.
+		isFileName(entry.name) &&
 		typeof entry.url === 'string' &&
 		typeof entry.sha256 === 'string' &&
 		SHA256_RE.test(entry.sha256.toLowerCase()) &&
 		typeof entry.size === 'number' &&
 		entry.size > 0
 	);
+}
+
+/** A plain file name: it is joined onto the Downloads folder as it is. */
+function isFileName(name: unknown): name is string {
+	return (
+		typeof name === 'string' &&
+		name !== '' &&
+		name !== '.' &&
+		name !== '..' &&
+		!/[\\/\0]/.test(name)
+	);
+}
+
+function isValidInstaller(installer: any): installer is HexOSInstallerImage {
+	return (
+		installer != null &&
+		typeof installer === 'object' &&
+		isFileName(installer.name) &&
+		typeof installer.url === 'string' &&
+		installer.url !== '' &&
+		(installer.fallbackUrl === undefined ||
+			typeof installer.fallbackUrl === 'string') &&
+		typeof installer.sha256 === 'string' &&
+		SHA256_RE.test(installer.sha256.toLowerCase()) &&
+		typeof installer.size === 'number' &&
+		installer.size > 0
+	);
+}
+
+/**
+ * Check a parsed manifest and return it. An entry whose `installer` is
+ * present but invalid is kept without it, with a warning, so one bad
+ * installer never takes the standard image away with it.
+ */
+export function validateManifest(
+	manifest: any,
+	url: string,
+	warn: (message: string) => void = console.warn,
+): HexOSManifest {
+	if (
+		manifest == null ||
+		typeof manifest.latest !== 'string' ||
+		!Array.isArray(manifest.images) ||
+		!manifest.images.every(isValidEntry) ||
+		(manifest.minImagerVersion !== undefined &&
+			typeof manifest.minImagerVersion !== 'string') ||
+		(manifest.channel !== undefined && typeof manifest.channel !== 'string')
+	) {
+		throw new Error(`Invalid HexOS manifest at ${url}`);
+	}
+	for (const entry of manifest.images) {
+		// Both images are kept in Downloads under their names, so an installer
+		// image named as the standard one would be taken for it.
+		if (
+			entry.installer !== undefined &&
+			(!isValidInstaller(entry.installer) ||
+				entry.installer.name === entry.name)
+		) {
+			warn(
+				`Ignoring the invalid installer image listed for HexOS ${entry.version} in the manifest at ${url}.`,
+			);
+			delete entry.installer;
+		}
+	}
+	return manifest;
 }
 
 /**
@@ -238,18 +323,7 @@ export async function fetchManifestFrom(
 	} catch {
 		throw new Error(`Manifest at ${url} is not valid JSON`);
 	}
-	if (
-		manifest == null ||
-		typeof manifest.latest !== 'string' ||
-		!Array.isArray(manifest.images) ||
-		!manifest.images.every(isValidEntry) ||
-		(manifest.minImagerVersion !== undefined &&
-			typeof manifest.minImagerVersion !== 'string') ||
-		(manifest.channel !== undefined && typeof manifest.channel !== 'string')
-	) {
-		throw new Error(`Invalid HexOS manifest at ${url}`);
-	}
-	return manifest;
+	return validateManifest(manifest, url);
 }
 
 export function getLatestImage(manifest: HexOSManifest): HexOSImageEntry {
@@ -409,10 +483,68 @@ function signatureLocations(urls: string[], entry: HexOSImageEntry): string[] {
  * no signature published anywhere (SignatureUnavailableError), or only
  * files that can never verify (SignatureVerificationError).
  */
+/**
+ * Where an installer image's signing key may be published: `<image url>.key`.
+ * A standard image has none; its one key is built in.
+ */
+function keyLocations(urls: string[], policy?: SignaturePolicy): string[] {
+	if (policy?.kind !== 'installer') {
+		return [];
+	}
+	return urls.map((url) => {
+		const parsed = new URL(url);
+		parsed.pathname += KEY_SUFFIX;
+		return parsed.href;
+	});
+}
+
+/** True for a failure that may clear up, unlike a file that is not there. */
+function isUnreachable(error: unknown): boolean {
+	return (
+		!(error instanceof BodyTooLargeError) &&
+		(!(error instanceof HttpStatusError) ||
+			error.status < 400 ||
+			error.status >= 500 ||
+			TRANSIENT_CLIENT_STATUSES.includes(error.status))
+	);
+}
+
+/**
+ * Fetch the published key files. One that is missing or too large is simply
+ * not there: the keys built in still verify what they can. One that could
+ * not be reached is reported, so a download that needed it can be retried.
+ */
+async function fetchPublishedKeys(
+	locations: string[],
+	abortSignal?: AbortSignal,
+): Promise<{ keys: Buffer[]; unreachable?: Error }> {
+	const { MAX_PUBLISHED_KEY_BYTES } = await signatureModule();
+	const keys: Buffer[] = [];
+	let unreachable: Error | undefined;
+	for (const location of locations) {
+		try {
+			const response = await httpsGet(location, {
+				timeout: SIGNATURE_TIMEOUT_MS,
+				abortSignal,
+			});
+			keys.push(await readBody(response, MAX_PUBLISHED_KEY_BYTES));
+		} catch (error: any) {
+			if (abortSignal?.aborted) {
+				throw error;
+			}
+			if (isUnreachable(error)) {
+				unreachable = error;
+			}
+		}
+	}
+	return { keys, unreachable };
+}
+
 async function fetchCandidates(
 	locations: string[],
 	policy?: SignaturePolicy,
 	abortSignal?: AbortSignal,
+	publishedKeyLocations: string[] = [],
 ): Promise<SignatureCandidate[]> {
 	const { selectCandidates, MAX_SIGNATURE_BYTES } = await signatureModule();
 	const files: Buffer[] = [];
@@ -441,7 +573,17 @@ async function fetchCandidates(
 			}
 		}
 	}
-	const { candidates, reason } = await selectCandidates(files, policy);
+	// Only worth fetching when there is a signature to check with them
+	const published: { keys: Buffer[]; unreachable?: Error } =
+		files.length > 0
+			? await fetchPublishedKeys(publishedKeyLocations, abortSignal)
+			: { keys: [] };
+	const { candidates, reason } = await selectCandidates(
+		files,
+		policy,
+		published.keys,
+	);
+	unreachable ??= published.unreachable;
 	if (candidates.length > 0) {
 		return candidates;
 	}
@@ -463,14 +605,27 @@ async function savedCandidates(
 	destPath: string,
 	policy?: SignaturePolicy,
 ): Promise<SignatureCandidate[]> {
-	const { selectCandidates, MAX_SIGNATURE_BYTES } = await signatureModule();
+	const { selectCandidates, MAX_SIGNATURE_BYTES, MAX_PUBLISHED_KEY_BYTES } =
+		await signatureModule();
 	try {
 		const signaturePath = destPath + SIGNATURE_SUFFIX;
 		if ((await fs.stat(signaturePath)).size > MAX_SIGNATURE_BYTES) {
 			return [];
 		}
 		const saved = await fs.readFile(signaturePath);
-		return (await selectCandidates([saved], policy)).candidates;
+		// The key kept beside an installer image by an earlier download
+		const savedKeys: Buffer[] = [];
+		if (policy?.kind === 'installer') {
+			try {
+				const keyPath = destPath + KEY_SUFFIX;
+				if ((await fs.stat(keyPath)).size <= MAX_PUBLISHED_KEY_BYTES) {
+					savedKeys.push(await fs.readFile(keyPath));
+				}
+			} catch {
+				// none saved
+			}
+		}
+		return (await selectCandidates([saved], policy, savedKeys)).candidates;
 	} catch {
 		return [];
 	}
@@ -514,6 +669,7 @@ export async function verifyExistingFile(
 						signatureLocations(imageUrls(entry), entry),
 						policy,
 						abortSignal,
+						keyLocations(imageUrls(entry), policy),
 					);
 		} catch (error) {
 			if (abortSignal?.aborted) {
@@ -543,12 +699,17 @@ export async function verifyExistingFile(
 		if (digest !== entry.sha256.toLowerCase()) {
 			return false;
 		}
-		const { source } = await check.result();
+		const { source, keySource } = await check.result();
 		if (source !== undefined) {
 			if (!saved) {
 				await fs
 					.writeFile(destPath + SIGNATURE_SUFFIX, source)
 					.catch(() => undefined);
+				if (keySource !== undefined) {
+					await fs
+						.writeFile(destPath + KEY_SUFFIX, keySource)
+						.catch(() => undefined);
+				}
 			}
 			return true;
 		}
@@ -674,6 +835,7 @@ export async function ensureImageAt(
 				signatureLocations([url], entry),
 				policy,
 				abortSignal,
+				keyLocations([url], policy),
 			);
 			const check = await startSignatureCheck(candidates);
 			const digest = await downloadFromUrl(
@@ -688,7 +850,7 @@ export async function ensureImageAt(
 			if (digest !== entry.sha256.toLowerCase()) {
 				throw new ChecksumMismatchError(entry.sha256, digest);
 			}
-			const { source, failure } = await check.result();
+			const { source, keySource, failure } = await check.result();
 			if (source === undefined) {
 				throw new SignatureVerificationError(failure ?? 'not verified');
 			}
@@ -696,6 +858,11 @@ export async function ensureImageAt(
 			await fs
 				.writeFile(destPath + SIGNATURE_SUFFIX, source)
 				.catch(() => undefined);
+			if (keySource !== undefined) {
+				await fs
+					.writeFile(destPath + KEY_SUFFIX, keySource)
+					.catch(() => undefined);
+			}
 			return { path: destPath, alreadyExisted: false };
 		} catch (error: any) {
 			await fs.unlink(partPath).catch(() => undefined);

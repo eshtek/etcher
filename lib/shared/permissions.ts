@@ -24,6 +24,7 @@ import { sudo as darwinSudo } from './sudo/darwin';
 import { sudo as linuxSudo } from './sudo/linux';
 import { sudo as winSudo } from './sudo/windows';
 import * as errors from './errors';
+import { SECRET_FILE_ENV } from './sidecar-auth';
 
 const execAsync = promisify(exec);
 
@@ -35,7 +36,7 @@ const UNIX_SUPERUSER_USER_ID = 0;
 // Augment the command to pass the environment variables as args
 // This is required because both windows and linux sudo commands strips the environment
 // variables when running the elevated command, so we need to pass them as arguments
-function commandWithEnv(
+export function commandWithEnv(
 	command: string[],
 	env: _.Dictionary<string | undefined>,
 ): string[] {
@@ -43,6 +44,8 @@ function commandWithEnv(
 		'ETCHER_SERVER_ADDRESS',
 		'ETCHER_SERVER_PORT',
 		'ETCHER_SERVER_ID',
+		// the path of the secret file, never the secret (see sidecar-auth.ts)
+		SECRET_FILE_ENV,
 		'ETCHER_NO_SPAWN_UTIL',
 		'ETCHER_TERMINATE_TIMEOUT',
 		'UV_THREADPOOL_SIZE',

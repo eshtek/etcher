@@ -12,6 +12,7 @@ import type {
 	Source,
 } from '../shared/typings/source-selector';
 import type { DrivelistDrive } from '../shared/drive-constraints';
+import { findInstallerSlot } from '../shared/hexos-installer-slot';
 import { omit } from 'lodash';
 
 function isString(value: any): value is string {
@@ -78,6 +79,15 @@ async function getSourceMetadata(
 			const innerSource = await source.getInnerSource();
 
 			const metadata = await getMetadata(innerSource, selected);
+
+			// A HexOS installer image has an empty slot for the installer code.
+			// Only a plain image file can have the code written as it is flashed.
+			if (innerSource === source && source instanceof sourceDestination.File) {
+				const found = await findInstallerSlot(source.path);
+				if (found.state === 'empty') {
+					metadata.installerSlot = found.slot;
+				}
+			}
 
 			return metadata;
 		} catch (error: any) {

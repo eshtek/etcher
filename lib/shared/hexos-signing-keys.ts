@@ -1,14 +1,24 @@
 /*
- * OpenPGP keys trusted to sign HexOS installer images.
+ * OpenPGP keys trusted to sign HexOS images.
  *
  * Trust is the full primary-key fingerprint. Add a key by appending an entry
  * here; the embedded copy must hash to the fingerprint beside it.
+ *
+ * Every key has a scope, the one kind of image it may sign. The iX key
+ * verifies standard images only. Installer images are built and signed by
+ * HexOS, and no production key for them exists yet: until one is added
+ * below with the scope `installer`, every installer image is refused.
  */
+
+/** The standard image iX builds, or the HexOS installer image made from it. */
+export type ImageKind = 'standard' | 'installer';
 
 export interface TrustedSigningKey {
 	owner: string;
 	fingerprint: string;
 	armoredKey: string;
+	/** The only kind of image a signature from this key is accepted for. */
+	scope: ImageKind;
 }
 
 /**
@@ -23,6 +33,7 @@ export const TRUSTED_SIGNING_KEYS: TrustedSigningKey[] = [
 	{
 		owner: 'IX SecTeam <security-officer@ixsystems.com>',
 		fingerprint: 'C8D62DEF767C1DB0DFF4E6EC358EAA9112CF7946',
+		scope: 'standard',
 		armoredKey: `
 -----BEGIN PGP PUBLIC KEY BLOCK-----
 
