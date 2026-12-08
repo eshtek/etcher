@@ -41,9 +41,10 @@ import * as SentryMain from '@sentry/electron/main';
 import { anonymizeSentryData } from './app/modules/analytics';
 
 import { delay } from '../shared/utils';
+import { DEEP_LINK_SCHEME, parseDeepLink } from '../shared/hexos-deep-link';
 
 const customProtocol = 'hexos-imager';
-const scheme = `${customProtocol}://`;
+const scheme = DEEP_LINK_SCHEME;
 const updatablePackageTypes = ['appimage', 'nsis', 'dmg'];
 const packageUpdatable = updatablePackageTypes.includes(packageType);
 let packageUpdated = false;
@@ -133,11 +134,16 @@ const sourceSelectorReady = new Promise((resolve) => {
 async function selectImageURL(url?: string) {
 	// 'data:,' is the default chromedriver url that is passed as last argument when running spectron tests
 	if (url !== undefined && url !== 'data:,') {
-		url = url.replace(/\/$/, ''); // on windows the url ends with an extra slash
-		url = url.startsWith(scheme) ? url.slice(scheme.length) : url;
+		const link = parseDeepLink(url);
 		await sourceSelectorReady;
 		electron.BrowserWindow.getAllWindows().forEach((window) => {
-			window.webContents.send('select-image', url);
+			if (link.kind === 'standard') {
+				// hexos-imager://standard: the download dialog with the
+				// standard image chosen, never a path or URL to open
+				window.webContents.send('select-standard-image');
+			} else {
+				window.webContents.send('select-image', link.value);
+			}
 		});
 	}
 }

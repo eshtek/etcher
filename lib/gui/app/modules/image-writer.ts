@@ -18,8 +18,14 @@ import type { Drive as DrivelistDrive } from 'drivelist';
 import type * as sdk from 'etcher-sdk';
 import type { Dictionary } from 'lodash';
 import * as errors from '../../../shared/errors';
+import type { InstallerWriteRequest } from '../../../shared/hexos-installer';
+import {
+	installerWriteRequest,
+	sendWriteRequest,
+} from '../../../shared/hexos-installer';
 import type { SourceMetadata } from '../../../shared/typings/source-selector';
 import * as flashState from '../models/flash-state';
+import { clearInstallerCode, setInstallerCode } from '../models/installer-code';
 import * as settings from '../models/settings';
 import * as windowProgress from '../os/window-progress';
 import { spawnChildAndConnect } from './api';
@@ -42,7 +48,8 @@ async function performWrite(
 	image: SourceMetadata,
 	drives: DrivelistDrive[],
 	onProgress: sdk.multiWrite.OnProgressFunction,
-): Promise<{ cancelled?: boolean }> {
+	installer?: InstallerWriteRequest,
+): Promise<FlashResults> {
 	const { autoBlockmapping, decompressFirst } = await settings.getAll();
 
 	// Spawn the child process with privileges and wait for the connection to be made
@@ -82,6 +89,15 @@ async function performWrite(
 					return errors.fromJSON(data);
 				},
 			);
+			// A write refused before it began reports its error and no
+			// drives; there are no results to show for it
+			if (
+				payload.results.devices === undefined &&
+				payload.results.errors.length > 0
+			) {
+				reject(payload.results.errors[0]);
+				return;
+			}
 			flashResults.results = payload.results;
 			finish();
 		};
@@ -136,9 +152,11 @@ async function performWrite(
 			SourceType: image.SourceType,
 			autoBlockmapping,
 			decompressFirst,
+			// the installer code travels in this message and nowhere else
+			...(installer !== undefined && { installer }),
 		};
-		console.log('params', parameters);
-		emit('write', parameters);
+		// Logs the parameters without the code, then sends them with it
+		sendWriteRequest(emit, console.log, parameters);
 	});
 
 	// The process continue in the event handler
@@ -157,6 +175,12 @@ export async function flash(
 		throw new Error('There is already a flash in progress');
 	}
 
+	// An installer image gets a new code on every flash, for one drive only
+	const installer = installerWriteRequest(image, drives.length);
+	setInstallerCode(
+		installer && { code: installer.code, deck: installer.slot.deck },
+	);
+
 	await flashState.setFlashingFlag();
 
 	flashState.setDevicePaths(
@@ -165,11 +189,21 @@ export async function flash(
 
 	// start api and call the flasher
 	try {
-		const result = await write(image, drives, flashState.setProgressState);
+		const result = await write(
+			image,
+			drives,
+			flashState.setProgressState,
+			installer,
+		);
 		console.log('got results', result);
+		// The code is only worth showing for an installer that was written
+		if (!result.skip && result.results?.devices?.successful !== 1) {
+			clearInstallerCode();
+		}
 		await flashState.unsetFlashingFlag(result);
 		console.log('removed flashing flag');
 	} catch (error: any) {
+		clearInstallerCode();
 		await flashState.unsetFlashingFlag({
 			cancelled: false,
 			errorCode: error.code,

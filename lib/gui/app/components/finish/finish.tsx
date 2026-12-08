@@ -19,11 +19,13 @@ import * as React from 'react';
 import { v4 as uuidV4 } from 'uuid';
 
 import * as flashState from '../../models/flash-state';
+import { getInstallerCode } from '../../models/installer-code';
 import * as selectionState from '../../models/selection-state';
 import { Actions, store } from '../../models/store';
 import { FlashAnother } from '../flash-another/flash-another';
 import type { FlashError } from '../flash-results/flash-results';
 import { FlashResults } from '../flash-results/flash-results';
+import { InstallerCodeResult } from '../installer-code/installer-code';
 import { prettyHexOSImageName } from '../../utils/hexos-image-name';
 import { Flex } from '../ui';
 
@@ -60,6 +62,32 @@ function FinishPage({ goToMain }: { goToMain: () => void }) {
 			devices: { failed, successful: 0 },
 		},
 	} = flashResults;
+	// Kept only for an installer that was written; a failed flash has none
+	const installer = getInstallerCode();
+	if (installer !== undefined) {
+		return (
+			<Flex height="100%" justifyContent="space-between">
+				<Flex
+					width="100vw"
+					height="100vh"
+					alignItems="center"
+					justifyContent="center"
+					flexDirection="column"
+					style={{
+						position: 'absolute',
+						top: 0,
+						zIndex: 1,
+					}}
+				>
+					<InstallerCodeResult
+						{...installer}
+						skip={Boolean(skip)}
+						flashAnother={() => restart(goToMain)}
+					/>
+				</Flex>
+			</Flex>
+		);
+	}
 	return (
 		<Flex height="100%" justifyContent="space-between">
 			<Flex

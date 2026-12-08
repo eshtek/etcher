@@ -55,6 +55,17 @@ const getErrorMessageFromCode = (errorCode: string) => {
 		return messages.error.notEnoughSpaceInDrive();
 	} else if (errorCode === 'ECHILDDIED') {
 		return messages.error.childWriterDied();
+	} else if (errorCode === 'ESIDECARAUTH') {
+		return i18next.t('hexos.helperUnsafe');
+	} else if (errorCode === 'EINSTALLERTARGETS') {
+		return i18next.t('hexos.installerOneTarget');
+	} else if (errorCode === 'EINSTALLERSLOT') {
+		return i18next.t('hexos.installerChanged');
+	} else if (
+		errorCode === 'EINSTALLERSOURCE' ||
+		errorCode === 'EINSTALLERREQUEST'
+	) {
+		return i18next.t('hexos.installerNotWritable');
 	}
 	return '';
 };
@@ -162,6 +173,8 @@ interface FlashStepState {
 	showDriveSelectorModal: boolean;
 	systemDrives: boolean;
 	drivesWithWarnings: DriveWithWarnings[];
+	// An installer image is selected with more than one target
+	installerTargetsMessage: boolean;
 }
 
 export class FlashStep extends React.PureComponent<
@@ -176,6 +189,7 @@ export class FlashStep extends React.PureComponent<
 			showDriveSelectorModal: false,
 			systemDrives: false,
 			drivesWithWarnings: [],
+			installerTargetsMessage: false,
 		};
 	}
 
@@ -220,6 +234,14 @@ export class FlashStep extends React.PureComponent<
 			};
 		});
 		if (drives.length === 0 || this.props.isFlashing) {
+			return;
+		}
+		// One code is for one installer, so an installer image takes one target
+		if (
+			drives.length > 1 &&
+			selection.getImage()?.installerSlot !== undefined
+		) {
+			this.setState({ installerTargetsMessage: true });
 			return;
 		}
 		const hasDangerStatus = drives.some((drive) => drive.statuses.length > 0);
@@ -330,6 +352,22 @@ export class FlashStep extends React.PureComponent<
 								<p key={key}>{message}</p>
 							))}
 						</Txt>
+					</SmallModal>
+				)}
+				{this.state.installerTargetsMessage && (
+					<SmallModal
+						width={400}
+						titleElement={'Attention'}
+						cancel={() => this.setState({ installerTargetsMessage: false })}
+						done={() =>
+							this.setState({
+								installerTargetsMessage: false,
+								showDriveSelectorModal: true,
+							})
+						}
+						action={i18next.t('drives.changeTarget')}
+					>
+						<Txt>{i18next.t('hexos.installerOneTarget')}</Txt>
 					</SmallModal>
 				)}
 				{this.state.showDriveSelectorModal && (
