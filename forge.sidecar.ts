@@ -13,6 +13,7 @@ import * as path from 'path';
 import debug from 'debug';
 
 import { assertNativeArch, findMismatchedNatives } from './native-arch';
+import { buildSettingFor, writeBuildSetting } from './sidecar-build-setting';
 
 const log = debug('sidecar');
 
@@ -108,6 +109,14 @@ function build(
 	}
 
 	run('tsc', ['--project', 'tsconfig.sidecar.json', '--outDir', sourcesDir]);
+
+	// Fix release or development into the compiled sources before they are
+	// packed. Only `npm start` gives a development sidecar; the constant in
+	// the source is the release one, so skipping this still fails closed.
+	writeBuildSetting(
+		sourcesDir,
+		buildSettingFor(process.env.npm_lifecycle_event),
+	);
 
 	buildForArchs.split(',').forEach((arch) => {
 		const binPath = isStartScrpt()

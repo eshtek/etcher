@@ -21,9 +21,14 @@ import * as React from 'react';
 import styled from 'styled-components';
 
 import FinishPage from '../../components/finish/finish';
+import { InstallerCodeNote } from '../../components/installer-code/installer-code';
 import { SourceSelector } from '../../components/source-selector/source-selector';
 import type { SourceMetadata } from '../../../../shared/typings/source-selector';
 import * as flashState from '../../models/flash-state';
+import {
+	clearInstallerCode,
+	getInstallerCode,
+} from '../../models/installer-code';
 import * as selectionState from '../../models/selection-state';
 import * as settings from '../../models/settings';
 import { observe } from '../../models/store';
@@ -141,9 +146,14 @@ export class MainPage extends React.Component<
 		const shouldDriveStepBeDisabled = !this.state.hasImage;
 		const shouldFlashStepBeDisabled =
 			!this.state.hasImage || !this.state.hasDrive;
+		// The code of the installer being written, shown while it is written
+		const installer = this.state.isFlashing ? getInstallerCode() : undefined;
 		return (
 			<Flex m="110px 55px 18px 55px" flexDirection="column">
-				<Flex justifyContent="space-between" mb="92px">
+				<Flex
+					justifyContent="space-between"
+					mb={installer === undefined ? '92px' : '14px'}
+				>
 					<SourceSelector flashing={this.state.isFlashing} />
 					<Flex>
 						<StepBorder disabled={shouldDriveStepBeDisabled} left />
@@ -171,6 +181,7 @@ export class MainPage extends React.Component<
 						style={{ zIndex: 1 }}
 					/>
 				</Flex>
+				{installer !== undefined && <InstallerCodeNote {...installer} />}
 			</Flex>
 		);
 	}
@@ -180,6 +191,8 @@ export class MainPage extends React.Component<
 			<FinishPage
 				goToMain={() => {
 					flashState.resetState();
+					// Leaving the finish page is the last the app sees of the code
+					clearInstallerCode();
 					this.setState({ current: 'main' });
 				}}
 			/>

@@ -136,6 +136,7 @@ export let requestImageDownload:
 	| ((
 			entry: unknown,
 			destPath: string,
+			kind: 'standard' | 'installer',
 			onProgress: (progress: any) => void,
 			abortSignal?: AbortSignal,
 	  ) => Promise<{ path: string; alreadyExisted: boolean }>)
@@ -278,7 +279,7 @@ function connectSidecar(): Promise<void> {
 				});
 			};
 
-			requestImageDownload = async (entry, destPath, onProgress, abortSignal) => {
+			requestImageDownload = async (entry, destPath, kind, onProgress, abortSignal) => {
 				return new Promise((resolve, reject) => {
 					const onAbort = () => emit('cancelDownload', {});
 					const settle = () => {
@@ -306,7 +307,7 @@ function connectSidecar(): Promise<void> {
 					});
 
 					abortSignal?.addEventListener('abort', onAbort, { once: true });
-					emit('downloadImage', JSON.stringify({ entry, destPath }));
+					emit('downloadImage', JSON.stringify({ entry, destPath, kind }));
 				});
 			};
 
@@ -318,6 +319,10 @@ function connectSidecar(): Promise<void> {
 		})
 		.catch((error: any) => {
 			sidecarState = 'failed';
+			// Said to the user as it is: the helper could not be trusted
+			if (error?.code === 'ESIDECARAUTH') {
+				throw error;
+			}
 			// Rethrown so waitForSidecar() rejects; the window's
 			// unhandledrejection handler reports it if nothing is waiting.
 			throw new Error(`Failed to start the flasher process. error: ${error}`);

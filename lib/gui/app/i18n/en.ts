@@ -167,12 +167,17 @@ const translation = {
 			size: 'Download size',
 			startDownload: 'Download and verify',
 			downloading: 'Downloading HexOS...',
-			verifying: 'Verifying checksum...',
-			verified: 'Checksum verified',
-			usingExisting: 'Found an existing verified download, skipping re-download.',
+			verifying: 'Verifying checksum and signature...',
+			verified: 'Checksum and signature verified',
+			usingExisting:
+				'Found an existing verified download, skipping re-download.',
 			downloadFailed: 'Download failed',
 			checksumMismatch:
 				'The downloaded file failed checksum verification. The file has been deleted — please try again.',
+			signatureInvalid:
+				'This download could not be verified as an official HexOS image, so it was not used. Please try again later. If this keeps happening, contact HexOS support.',
+			signatureUnavailable:
+				'The signature for this HexOS image is not available yet, so the image cannot be verified and nothing was downloaded. Please try again later.',
 			manifestError:
 				'Could not fetch the HexOS release list. Check your internet connection and try again, or download the ISO manually from {{url}}.',
 			outdatedImager:
@@ -181,6 +186,35 @@ const translation = {
 			betaChannel: 'Beta channel',
 			retry: 'Retry',
 			savedTo: 'Saved to',
+			installerIntro:
+				'This installer sets up your server from a browser on another device. Start the server from it, then finish the install in the HexOS Command Deck on your phone or computer. The server does not need a monitor or a keyboard.',
+			useStandard: 'Use the standard installer',
+			standardIntro:
+				'The standard installer needs a monitor and a keyboard connected to the server for the whole install.',
+			useRecommended: 'Use the recommended installer',
+			installerUnverified:
+				'This installer could not be verified, so it was not used. You can use the standard installer instead.',
+			installerCodeLabel: 'Installer code',
+			installerCodeWriting:
+				'HexOS Imager is writing this code onto the installer. It stays on screen when the flash is done.',
+			installerCopy: 'Copy',
+			installerCopied: 'Copied',
+			installerOpen: 'Open HexOS',
+			installerScan: 'Scan to open HexOS',
+			installerNext:
+				'Start your server from this installer, then open HexOS on any device.',
+			installerProof:
+				'The code proves the server is yours when HexOS cannot find it on your network.',
+			installerPrivate:
+				'Keep the code private. If you give this installer away, make a new one.',
+			installerOneTarget:
+				'Each installer gets its own code, so this installer can be written to one drive at a time. Select a single target and try again.',
+			installerChanged:
+				'The installer file changed after you selected it, so nothing was written. Select the installer again and try again.',
+			helperUnsafe:
+				'HexOS Imager could not start its helper safely. Quit HexOS Imager and open it again.',
+			installerNotWritable:
+				'HexOS Imager could not write an installer code from this file, so nothing was written. Download the installer again and try again.',
 		},
 	},
 };

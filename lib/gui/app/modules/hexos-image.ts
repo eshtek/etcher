@@ -28,6 +28,14 @@
  *   ]
  * }
  *
+ * Every image also needs its detached OpenPGP signature published at
+ * `<url>.gpg`; the download is refused without one.
+ *
+ * An image entry may also carry `installer`, the HexOS installer image for
+ * that release ({ name, url, fallbackUrl?, sha256, size }). When it does, the
+ * download dialog offers that image first. It is verified against the HexOS
+ * installer keys, never the key that signs the standard image.
+ *
  * All network/hash logic lives in shared/hexos-image-core.ts (pure Node) and
  * runs in the sidecar process; this module only resolves URLs from settings
  * and the destination path from Electron's downloads directory, then hands
@@ -38,7 +46,11 @@ import { join } from 'path';
 import * as semver from 'semver';
 
 import { requestImageDownload, waitForSidecar } from '../app';
-import { ChecksumMismatchError } from '../../../shared/hexos-image-core';
+import {
+	ChecksumMismatchError,
+	SignatureUnavailableError,
+	SignatureVerificationError,
+} from '../../../shared/hexos-image-core';
 
 import { version as appVersion } from '../../../../package.json';
 import * as settings from '../models/settings';
@@ -48,6 +60,7 @@ import type {
 	ProgressCallback,
 } from '../../../shared/hexos-image-core';
 import { fetchManifestFrom } from '../../../shared/hexos-image-core';
+import type { ImageKind } from '../../../shared/hexos-signing-keys';
 
 export type {
 	DownloadProgress,
@@ -55,7 +68,13 @@ export type {
 	HexOSManifest,
 	ProgressCallback,
 } from '../../../shared/hexos-image-core';
-export { ChecksumMismatchError, getLatestImage } from '../../../shared/hexos-image-core';
+export type { ImageKind } from '../../../shared/hexos-signing-keys';
+export {
+	ChecksumMismatchError,
+	SignatureUnavailableError,
+	SignatureVerificationError,
+	getLatestImage,
+} from '../../../shared/hexos-image-core';
 
 /**
  * Short on purpose: this is the budget before falling back to the static
@@ -73,7 +92,9 @@ export interface ManifestResult {
 
 export async function getChannel(): Promise<string> {
 	return (
-		process.env.HEXOS_CHANNEL || (await settings.get('hexosChannel')) || 'stable'
+		process.env.HEXOS_CHANNEL ||
+		(await settings.get('hexosChannel')) ||
+		'stable'
 	);
 }
 
@@ -136,6 +157,21 @@ export function getDestinationPath(entry: HexOSImageEntry): string {
 }
 
 /**
+ * The image to download for a manifest entry: the entry itself for the
+ * standard image, or its installer image in the same shape.
+ */
+export function imageOfKind(
+	entry: HexOSImageEntry,
+	kind: ImageKind,
+): HexOSImageEntry {
+	if (kind === 'standard' || entry.installer === undefined) {
+		return entry;
+	}
+	const { name, url, fallbackUrl, sha256, size } = entry.installer;
+	return { version: entry.version, name, url, fallbackUrl, sha256, size };
+}
+
+/**
  * Download and verify the image, in the sidecar rather than here.
  *
  * A renderer's Node event loop is multiplexed with Chromium's, and running
@@ -144,6 +180,7 @@ export function getDestinationPath(entry: HexOSImageEntry): string {
  */
 export async function ensureImage(
 	entry: HexOSImageEntry,
+	kind: ImageKind,
 	onProgress: ProgressCallback,
 	abortSignal?: AbortSignal,
 ): Promise<{ path: string; alreadyExisted: boolean }> {
@@ -158,6 +195,7 @@ export async function ensureImage(
 		return await requestImageDownload(
 			entry,
 			getDestinationPath(entry),
+			kind,
 			onProgress as (progress: any) => void,
 			abortSignal,
 		);
@@ -166,6 +204,16 @@ export async function ensureImage(
 		// telling a bad publish apart from a flaky transfer.
 		if (error?.name === 'ChecksumMismatchError') {
 			throw new ChecksumMismatchError(entry.sha256, '(reported by helper)');
+		}
+		if (error?.name === 'SignatureUnavailableError') {
+			throw new SignatureUnavailableError(
+				String(error.message).replace(/^Signature unavailable: /, ''),
+			);
+		}
+		if (error?.name === 'SignatureVerificationError') {
+			throw new SignatureVerificationError(
+				String(error.message).replace(/^Signature verification failed: /, ''),
+			);
 		}
 		throw error;
 	}
