@@ -133,7 +133,7 @@ export function filledSlotContent(code: string): Buffer {
 const none = (reason: string): SlotSearch => ({ state: 'none', reason });
 
 /** ISO9660 writes numbers in both byte orders; a real one agrees with itself. */
-function bothEndian32(bytes: Buffer, at: number): number | undefined {
+export function bothEndian32(bytes: Buffer, at: number): number | undefined {
 	const value = bytes.readUInt32LE(at);
 	return bytes.readUInt32BE(at + 4) === value ? value : undefined;
 }
@@ -208,7 +208,10 @@ function iso9660Name(record: Buffer): string | undefined {
 	return record.toString('latin1', 33, 33 + length).replace(/;\d+$/, '');
 }
 
-async function search(read: ReadAt): Promise<SlotSearch> {
+/** The root directory's records, or why the image has none to read. */
+export async function readRootDirectory(
+	read: ReadAt,
+): Promise<Buffer | { reason: string }> {
 	let descriptor: Buffer | undefined;
 	for (let index = 0; index < MAX_DESCRIPTORS; index++) {
 		const candidate = await read((FIRST_DESCRIPTOR + index) * SECTOR, SECTOR);
@@ -216,7 +219,7 @@ async function search(read: ReadAt): Promise<SlotSearch> {
 			candidate.length < SECTOR ||
 			candidate.toString('latin1', 1, 6) !== 'CD001'
 		) {
-			return none('the file is not an ISO9660 image');
+			return { reason: 'the file is not an ISO9660 image' };
 		}
 		if (candidate[0] === 1) {
 			descriptor = candidate;
@@ -227,10 +230,10 @@ async function search(read: ReadAt): Promise<SlotSearch> {
 		}
 	}
 	if (descriptor === undefined) {
-		return none('the image has no primary volume descriptor');
+		return { reason: 'the image has no primary volume descriptor' };
 	}
 	if (descriptor.readUInt16LE(128) !== SECTOR) {
-		return none('the image does not use 2048-byte blocks');
+		return { reason: 'the image does not use 2048-byte blocks' };
 	}
 	const root = descriptor.subarray(156, 190);
 	const rootSector = bothEndian32(root, 2);
@@ -241,13 +244,21 @@ async function search(read: ReadAt): Promise<SlotSearch> {
 		rootLength === 0 ||
 		rootLength > MAX_DIRECTORY_BYTES
 	) {
-		return none('the image has no readable root directory');
+		return { reason: 'the image has no readable root directory' };
 	}
 	const directory = await read(rootSector * SECTOR, rootLength);
 	if (directory.length < rootLength) {
-		return none('the image ends before its root directory does');
+		return { reason: 'the image ends before its root directory does' };
 	}
+	return directory;
+}
 
+/** The records in a directory that name `name`. */
+export async function recordsNamed(
+	read: ReadAt,
+	directory: Buffer,
+	name: string,
+): Promise<Buffer[]> {
 	// The Rock Ridge name is the one Linux shows and the image build matches,
 	// so it decides whenever a record has one: real images carry mangled
 	// plain names. A record without one is matched by its plain name, in
@@ -257,12 +268,21 @@ async function search(read: ReadAt): Promise<SlotSearch> {
 		const shown = await rockRidgeName(read, record);
 		if (
 			shown !== undefined
-				? shown === INSTALLER_SLOT_NAME
-				: iso9660Name(record)?.toLowerCase() === INSTALLER_SLOT_NAME
+				? shown === name
+				: iso9660Name(record)?.toLowerCase() === name.toLowerCase()
 		) {
 			matches.push(record);
 		}
 	}
+	return matches;
+}
+
+async function search(read: ReadAt): Promise<SlotSearch> {
+	const directory = await readRootDirectory(read);
+	if (!Buffer.isBuffer(directory)) {
+		return none(directory.reason);
+	}
+	const matches = await recordsNamed(read, directory, INSTALLER_SLOT_NAME);
 	if (matches.length !== 1) {
 		return none(
 			matches.length === 0

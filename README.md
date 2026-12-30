@@ -168,6 +168,35 @@ standard image. Only that exact link does this. Any other payload of the
 `hexos-imager://` scheme, and any path or URL on the command line, is still
 taken as an image to select.
 
+### Standard image: the installer stays off the network
+
+The standard image has one fixed machine ID, and its live system asks for an
+address on every port. So every server started from it with the same port
+name sent the same DHCP client ID. Many home routers would then give a second
+server the first one's address, and the installed system would keep it. One
+USB drive is used for several servers, so an ID made for each drive would not
+help.
+
+An installation at the server with a monitor and a keyboard needs no network.
+When the standard image is flashed, the sidecar reads it through a source that
+adds `systemd.mask=systemd-networkd.service` to the kernel options in both
+boot menus, `/boot/grub/grub.cfg` and `/EFI/debian/grub.cfg`
+(`lib/shared/hexos-installer-menu.ts`). The installer then asks for no
+address. The installed system does not get the option and asks for its own
+address as before.
+
+- The option takes the place of a comment of the same length, so no file on
+  the image moves or changes size. The downloaded file is never changed, and
+  verification compares the drive with the changed bytes.
+- If either menu is missing or is not what the code expects, the image is
+  written as it is. Check this with each new image:
+  `HEXOS_TEST_STANDARD_ISO=<image> npm run test:hexos-image`.
+- An image with a `hexos-installer.slot` file is left alone, because that
+  installation is finished from a browser and needs the network.
+- The installer's shell and its own web page have no network either.
+- A compressed image, an image flashed from a URL and a cloned drive are
+  written as they are.
+
 ### The helper socket
 
 The app talks to its two helper processes, the unprivileged one that scans
