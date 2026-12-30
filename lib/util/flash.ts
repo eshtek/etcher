@@ -18,7 +18,9 @@ import axios from 'axios';
 import { omit } from 'lodash';
 import { totalmem } from 'os';
 
-import type { InstallerSlot } from '../shared/hexos-installer-slot';
+import type { MenuPatch } from '../shared/hexos-installer-menu';
+import { findMenuPatches } from '../shared/hexos-installer-menu';
+import type { InstallerSlot, ReadAt } from '../shared/hexos-installer-slot';
 import {
 	INSTALLER_SLOT_LENGTH,
 	filledSlotContent,
@@ -51,6 +53,86 @@ export class InstallerCodeError extends Error {
 	}
 }
 
+type Read = File['read'];
+
+/** Reads up to `length` bytes through `read`; fewer at the end of the file. */
+function readAt(read: Read): ReadAt {
+	return async (offset, length) => {
+		const buffer = Buffer.alloc(length);
+		let total = 0;
+		while (total < length) {
+			const { bytesRead } = await read(
+				buffer,
+				total,
+				length - total,
+				offset + total,
+			);
+			if (bytesRead === 0) {
+				break;
+			}
+			total += bytesRead;
+		}
+		return buffer.subarray(0, total);
+	};
+}
+
+/** Lay `content`, which belongs at `offset`, over the bytes a read returned. */
+function layOver(
+	{ offset, content }: { offset: number; content: Buffer },
+	buffer: Buffer,
+	bufferOffset: number,
+	bytesRead: number,
+	sourceOffset: number,
+) {
+	const start = Math.max(sourceOffset, offset);
+	const end = Math.min(sourceOffset + bytesRead, offset + content.length);
+	if (start < end) {
+		content.copy(
+			buffer,
+			bufferOffset + (start - sourceOffset),
+			start - offset,
+			end - offset,
+		);
+	}
+}
+
+/**
+ * An image file flashed without an installer code. When it is the standard
+ * HexOS image, its boot menus are read with the installer's network off (see
+ * hexos-installer-menu.ts). Any other image is read as it is.
+ *
+ * As with InstallerSource below, the file on disk is never changed.
+ */
+export class ImageSource extends File {
+	private patches: MenuPatch[] = [];
+
+	protected async _open(): Promise<void> {
+		await super._open();
+		try {
+			this.patches = await findMenuPatches(
+				readAt((...args) => super.read(...args)),
+			);
+		} catch (error: any) {
+			await super._close();
+			// With the read's own code, the app would blame the target drive
+			throw Object.assign(new Error(error.message), { code: 'EIMAGEREAD' });
+		}
+	}
+
+	public async read(
+		buffer: Buffer,
+		bufferOffset: number,
+		length: number,
+		sourceOffset: number,
+	) {
+		const result = await super.read(buffer, bufferOffset, length, sourceOffset);
+		for (const patch of this.patches) {
+			layOver(patch, buffer, bufferOffset, result.bytesRead, sourceOffset);
+		}
+		return result;
+	}
+}
+
 /**
  * An installer image read with the installer code in its slot.
  *
@@ -77,23 +159,9 @@ export class InstallerSource extends File {
 	 */
 	protected async _open(): Promise<void> {
 		await super._open();
-		const found = await findInstallerSlot(async (offset, length) => {
-			const buffer = Buffer.alloc(length);
-			let total = 0;
-			while (total < length) {
-				const { bytesRead } = await super.read(
-					buffer,
-					total,
-					length - total,
-					offset + total,
-				);
-				if (bytesRead === 0) {
-					break;
-				}
-				total += bytesRead;
-			}
-			return buffer.subarray(0, total);
-		});
+		const found = await findInstallerSlot(
+			readAt((...args) => super.read(...args)),
+		);
 		if (
 			found.state !== 'empty' ||
 			found.slot.offset !== this.slot.offset ||
@@ -138,19 +206,13 @@ export class InstallerSource extends File {
 		sourceOffset: number,
 	) {
 		const result = await super.read(buffer, bufferOffset, length, sourceOffset);
-		const start = Math.max(sourceOffset, this.slot.offset);
-		const end = Math.min(
-			sourceOffset + result.bytesRead,
-			this.slot.offset + this.content.length,
+		layOver(
+			{ offset: this.slot.offset, content: this.content },
+			buffer,
+			bufferOffset,
+			result.bytesRead,
+			sourceOffset,
 		);
-		if (start < end) {
-			this.content.copy(
-				buffer,
-				bufferOffset + (start - sourceOffset),
-				start - this.slot.offset,
-				end - this.slot.offset,
-			);
-		}
 		return result;
 	}
 }
@@ -213,7 +275,7 @@ export function createSource(
 		});
 	}
 	if (options.SourceType === File.name) {
-		return new File({
+		return new ImageSource({
 			path: imagePath,
 		});
 	}

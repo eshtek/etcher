@@ -211,6 +211,8 @@ const translation = {
 				'Each installer gets its own code, so this installer can be written to one drive at a time. Select a single target and try again.',
 			installerChanged:
 				'The installer file changed after you selected it, so nothing was written. Select the installer again and try again.',
+			imageNotReadable:
+				'HexOS Imager could not read the image file, so nothing was written. Download the image again, or copy it to another drive, and try again.',
 			helperUnsafe:
 				'HexOS Imager could not start its helper safely. Quit HexOS Imager and open it again.',
 			installerNotWritable:
