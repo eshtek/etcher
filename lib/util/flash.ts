@@ -108,9 +108,15 @@ export class ImageSource extends File {
 
 	protected async _open(): Promise<void> {
 		await super._open();
-		this.patches = await findMenuPatches(
-			readAt((...args) => super.read(...args)),
-		);
+		try {
+			this.patches = await findMenuPatches(
+				readAt((...args) => super.read(...args)),
+			);
+		} catch (error: any) {
+			await super._close();
+			// With the read's own code, the app would blame the target drive
+			throw Object.assign(new Error(error.message), { code: 'EIMAGEREAD' });
+		}
 	}
 
 	public async read(

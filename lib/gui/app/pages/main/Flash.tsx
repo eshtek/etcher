@@ -27,6 +27,7 @@ import * as availableDrives from '../../models/available-drives';
 import * as flashState from '../../models/flash-state';
 import * as selection from '../../models/selection-state';
 import * as analytics from '../../modules/analytics';
+import { getErrorMessageFromCode } from '../../modules/flash-error-message';
 import * as imageWriter from '../../modules/image-writer';
 import * as notification from '../../os/notification';
 import {
@@ -40,35 +41,6 @@ import * as i18next from 'i18next';
 
 const COMPLETED_PERCENTAGE = 100;
 const SPEED_PRECISION = 2;
-
-const getErrorMessageFromCode = (errorCode: string) => {
-	// TODO: All these error codes to messages translations
-	// should go away if the writer emitted user friendly
-	// messages on the first place.
-	if (errorCode === 'EVALIDATION') {
-		return messages.error.validation();
-	} else if (errorCode === 'EUNPLUGGED') {
-		return messages.error.driveUnplugged();
-	} else if (errorCode === 'EIO') {
-		return messages.error.inputOutput();
-	} else if (errorCode === 'ENOSPC') {
-		return messages.error.notEnoughSpaceInDrive();
-	} else if (errorCode === 'ECHILDDIED') {
-		return messages.error.childWriterDied();
-	} else if (errorCode === 'ESIDECARAUTH') {
-		return i18next.t('hexos.helperUnsafe');
-	} else if (errorCode === 'EINSTALLERTARGETS') {
-		return i18next.t('hexos.installerOneTarget');
-	} else if (errorCode === 'EINSTALLERSLOT') {
-		return i18next.t('hexos.installerChanged');
-	} else if (
-		errorCode === 'EINSTALLERSOURCE' ||
-		errorCode === 'EINSTALLERREQUEST'
-	) {
-		return i18next.t('hexos.installerNotWritable');
-	}
-	return '';
-};
 
 function notifySuccess(
 	iconPath: string,

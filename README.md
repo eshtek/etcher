@@ -189,8 +189,8 @@ address as before.
   the image moves or changes size. The downloaded file is never changed, and
   verification compares the drive with the changed bytes.
 - If either menu is missing or is not what the code expects, the image is
-  written as it is. If the file can't be read, the flash stops instead. Check
-  this with each new image:
+  written as it is. If the file can't be read, the flash stops and the app
+  says so. Check this with each new image:
   `HEXOS_TEST_STANDARD_ISO=<image> npm run test:hexos-image`.
 - An image with a `hexos-installer.slot` file is left alone, because that
   installation is finished from a browser and needs the network.
