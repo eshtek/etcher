@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { File } from 'etcher-sdk/build/source-destination';
 
-import { flashImage } from '../../lib/util/flash';
+import { ImageSource, flashImage } from '../../lib/util/flash';
 import type { IsoFile } from '../shared/iso9660-fixture';
 import {
 	SECTOR,
@@ -207,6 +207,36 @@ describe('Sidecar: standard image flash', function () {
 			const altered = Buffer.from(image);
 			altered.fill(0, sector * SECTOR, (sector + 1) * SECTOR);
 			expect((await flash(altered)).equals(altered)).to.equal(true);
+		}
+	});
+
+	it('stops when a menu cannot be read, even if later reads work', async function () {
+		const { image, offsets } = standardImage();
+		await fs.writeFile(source, image);
+		const read = File.prototype.read;
+		for (const menu of ['bios-menu', 'uefi-menu']) {
+			let failures = 0;
+			File.prototype.read = async function (buffer, at, length, offset) {
+				if (offset === offsets.get(menu) && failures === 0) {
+					failures++;
+					throw Object.assign(new Error('EIO: i/o error, read'), {
+						code: 'EIO',
+					});
+				}
+				return read.call(this, buffer, at, length, offset);
+			};
+			const opened = new ImageSource({ path: source });
+			try {
+				const error = await opened.open().then(
+					() => undefined,
+					(reason) => reason,
+				);
+				expect(error?.code, menu).to.equal('EIO');
+				expect(failures, menu).to.equal(1);
+			} finally {
+				File.prototype.read = read;
+				await opened.close().catch(() => undefined);
+			}
 		}
 	});
 

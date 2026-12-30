@@ -111,12 +111,24 @@ async function find(read: ReadAt): Promise<MenuPatch[]> {
 
 /**
  * What to lay over an image so that the installer on it stays off the network.
- * Empty for anything but the standard HexOS image. Never throws.
+ * Empty for anything but the standard HexOS image. Throws only when a read
+ * fails: a menu that could not be read is not one that looks different.
  */
 export async function findMenuPatches(read: ReadAt): Promise<MenuPatch[]> {
+	let failed: { error: unknown } | undefined;
 	try {
-		return await find(read);
+		return await find(async (offset, length) => {
+			try {
+				return await read(offset, length);
+			} catch (error) {
+				failed = { error };
+				throw error;
+			}
+		});
 	} catch {
+		if (failed) {
+			throw failed.error;
+		}
 		return [];
 	}
 }
